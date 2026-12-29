@@ -12,12 +12,12 @@ with tempfile.TemporaryDirectory() as home:
     from backend.approval_mail import public_url
     a.on_render=True
     email="demo@example.test"
-    pw=secrets.token_urlsafe(24)
+    pw=secrets.token_urlsafe(6)  # exactly eight characters
     creds=dict(email=email,password=pw)
     with TestClient(a.app) as c:
         assert c.get("/healthz").status_code == 200
         assert not c.get("/api/first-admin").json()["available"]
-    for p in ("","short"):
+    for p in ("",pw[:7], " " + pw[:7], "x"*129):
         os.environ.update(AV_ADMIN_EMAIL=email,AV_ADMIN_PASSWORD=p)
         try:
             a.bootstrap_admin()

@@ -328,8 +328,8 @@ def bootstrap_admin():
             return
         if s.scalar(select(User.id).limit(1)) is not None:
             raise RuntimeError("Existing accounts without an administrator require manual recovery")
-        if not re.fullmatch(r"[^@\s]+@[^@\s]+[.][^@\s]+", email) or len(password.strip()) < 12 or len(password) > 128:
-            raise RuntimeError("First deployment requires AV_ADMIN_EMAIL and AV_ADMIN_PASSWORD (12-128 characters)")
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+[.][^@\s]+", email) or len(password.strip()) < 8 or len(password) > 128:
+            raise RuntimeError("First deployment requires AV_ADMIN_EMAIL and AV_ADMIN_PASSWORD (8-128 characters)")
         user = adduser(s, Teacher(name="Administrator", email=email, password=password), True)
         s.flush()
         commit(s, user, "Created first administrator at cloud startup")

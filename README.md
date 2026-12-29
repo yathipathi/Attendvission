@@ -61,7 +61,7 @@ an empty deployment. Existing encrypted records require their original key.
 Keep a secure copy outside Git.
 
 On an empty users table set AV_ADMIN_EMAIL and AV_ADMIN_PASSWORD in Render.
-Choose a unique password of 12–128 characters. Save and redeploy. After a
+Choose a unique password of 8–128 characters. Save and redeploy. After a
 successful sign-in remove both bootstrap variables and redeploy. Leave both
 absent to disable setup. Partial configuration can prevent initial startup.
 Existing administrators are never overwritten. There is no public sign-up.
