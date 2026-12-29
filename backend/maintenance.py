@@ -36,9 +36,11 @@ def snapshot(engine, data):
         old.unlink()
 
 
-def lifespan(engine, data, cleanup_callback):
+def lifespan(engine, data, cleanup_callback, startup=None):
     @asynccontextmanager
     async def manage(app):
+        if startup:
+            startup()
         stop = threading.Event()
 
         def worker():

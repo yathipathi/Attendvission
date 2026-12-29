@@ -1,4 +1,5 @@
 """Brevo API first, SMTP on confirmed non-acceptance, and event reconciliation."""
+import os
 import json
 import re
 import smtplib
@@ -16,7 +17,13 @@ BASE = "https://api.brevo.com/v3"
 STORE = data / "brevo.enc"
 
 
+def configured():
+    return bool((os.getenv("BREVO_API_KEY") and os.getenv("AV_SMTP_FROM")) or STORE.is_file())
+
+
 def credentials():
+    if os.getenv("BREVO_API_KEY") and os.getenv("AV_SMTP_FROM"):
+        return {"api": os.environ["BREVO_API_KEY"], "sender": os.environ["AV_SMTP_FROM"]}
     return json.loads(cipher.decrypt(STORE.read_bytes()))
 
 
@@ -86,7 +93,7 @@ STATES = {
 
 
 def reconcile(engine):
-    if not STORE.is_file():
+    if not configured():
         return
     with Session(engine) as s:
         pending = {tag(t): (t,status) for t,status in s.execute(

@@ -46,3 +46,26 @@ After fixing missing settings or delivery errors, use New test link & resend.
 This invalidates the previous link. Share the copied link only with that student.
 The link expires after 24 hours or when enrollment expires, whichever comes first.
 The selfie check neither stores the test image nor records attendance.
+
+## Render deployment
+
+Use the Python service at repository root. Build with
+`pip install -r requirements.txt` and start with
+`uvicorn app:app --host 0.0.0.0 --port $PORT`. Set health path `/healthz`.
+The built dashboard is included. Use one worker on small instances.
+
+Set AV_DATABASE to neon, DATABASE_URL to the TLS-enabled Neon connection string,
+and AV_KEY_FILE to /etc/secrets/attendance-key. Create a Render secret file
+named attendance-key containing the persistent Fernet key. Use a new key for
+an empty deployment. Existing encrypted records require their original key.
+Keep a secure copy outside Git.
+
+On an empty users table set AV_ADMIN_EMAIL and AV_ADMIN_PASSWORD in Render.
+Choose a unique password of 12–128 characters. Save and redeploy. After a
+successful sign-in remove both bootstrap variables and redeploy. Leave both
+absent to disable setup. Partial configuration can prevent initial startup.
+Existing administrators are never overwritten. There is no public sign-up.
+
+Optional email uses BREVO_API_KEY and AV_SMTP_FROM for a verified sender.
+Render supplies RENDER_EXTERNAL_URL automatically. Use the Brevo API on
+Render Free because its SMTP ports are blocked.

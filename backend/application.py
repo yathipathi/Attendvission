@@ -1,6 +1,7 @@
 import os, time, secrets, io, threading
 from pathlib import Path
 from datetime import datetime, timedelta, timezone, date
+from backend.runtime import on_render
 import jwt, numpy as np, openpyxl
 from fastapi import FastAPI, HTTPException, Depends, UploadFile, Header, Response
 from fastapi.staticfiles import StaticFiles
@@ -45,7 +46,8 @@ Base.metadata.create_all(engine)
 migrate(engine)
 app = FastAPI(
     title="AttendVision",
-    lifespan=lifespan(engine, data, cleanup_callback=lambda s: cleanup(s)),
+    lifespan=lifespan(engine, data, cleanup_callback=lambda s: cleanup(s),
+                      startup=lambda: bootstrap_admin() if on_render else None),
 )
 lock = threading.RLock()
 
@@ -305,8 +307,41 @@ def revision(u):
     return hashlib.sha256(u.password.encode()).hexdigest()[:24]
 
 
+def lock_users(s):
+    if s.bind.dialect.name == "postgresql":
+        s.connection().exec_driver_sql("LOCK TABLE users IN EXCLUSIVE MODE")
+    else:
+        s.connection().exec_driver_sql("BEGIN IMMEDIATE")
+
+
+def bootstrap_admin():
+    """One-time startup only. Never change an existing user or grant extra rights."""
+    email = os.environ.pop("AV_ADMIN_EMAIL", "").strip().lower()
+    password = os.environ.pop("AV_ADMIN_PASSWORD", "")
+    if not email and not password:
+        return
+    with Session(engine) as s:
+        if s.scalar(select(User.id).where(User.admin.is_(True)).limit(1)) is not None:
+            return
+        lock_users(s)
+        if s.scalar(select(User.id).where(User.admin.is_(True)).limit(1)) is not None:
+            return
+        if s.scalar(select(User.id).limit(1)) is not None:
+            raise RuntimeError("Existing accounts without an administrator require manual recovery")
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+[.][^@\s]+", email) or len(password.strip()) < 12 or len(password) > 128:
+            raise RuntimeError("First deployment requires AV_ADMIN_EMAIL and AV_ADMIN_PASSWORD (12-128 characters)")
+        user = adduser(s, Teacher(name="Administrator", email=email, password=password), True)
+        s.flush()
+        commit(s, user, "Created first administrator at cloud startup")
+
+
+@app.get("/healthz")
+def health():
+    return {"status": "ok"}
+
+
 def local_setup(request):
-    return (os.getenv("AV_FIRST_RUN") == "1" and request.client.host == "127.0.0.1"
+    return (not on_render and os.getenv("AV_FIRST_RUN") == "1" and request.client.host == "127.0.0.1"
             and request.headers.get("host") in ("127.0.0.1:8000", "localhost:8000")
             and not request.headers.get("x-forwarded-for")
             and not request.headers.get("forwarded"))
@@ -323,10 +358,7 @@ def first_admin(p: Login, request: Request, s=Depends(db)):
     need(local_setup(request) and request.headers.get("origin") == str(request.base_url).rstrip("/"),
          "Use the local setup page.")
     with lock:
-        if s.bind.dialect.name == "postgresql":
-            s.connection().exec_driver_sql("LOCK TABLE users IN EXCLUSIVE MODE")
-        else:
-            s.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        lock_users(s)
         check(s.scalar(select(User.id).limit(1)) is None, "Setup already completed. Sign in.")
         user = adduser(s, Teacher(name="Administrator", email=p.email, password=p.password), True)
         s.flush()
@@ -1269,7 +1301,7 @@ def manage_links(p: LinkAction, u=Depends(auth), s=Depends(db)):
             )
         return dict(
             link=public(link, "token", "expires", "enabled") if link else None,
-            public_url=public_url(), mail_ready=mail_ready(), brevo_connected=brevo.STORE.is_file(),
+            public_url=public_url(), mail_ready=mail_ready(), brevo_connected=brevo.configured(),
             entries=entries, hybrid=hybrid(s,p.group),
             reviews={r.student: dict(reason=r.reason, mail=r.mail,
                          trusted=bool(r.reference and r.until>time.time()))

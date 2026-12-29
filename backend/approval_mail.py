@@ -24,11 +24,11 @@ def public_url():
             return url
     except (ValueError,OSError):
         pass
-    return os.getenv("AV_PUBLIC_URL","").rstrip("/")
+    return (os.getenv("AV_PUBLIC_URL") or os.getenv("RENDER_EXTERNAL_URL","")).rstrip("/")
 
 
 def mail_ready():
-    return bool(public_url().startswith("https://") and (brevo.STORE.is_file() or (data / "gmail.enc").is_file() or
+    return bool(public_url().startswith("https://") and (brevo.configured() or (data / "gmail.enc").is_file() or
         (os.getenv("AV_SMTP_HOST") and os.getenv("AV_SMTP_FROM"))))
 
 
@@ -41,10 +41,10 @@ def deliver(address, token):
     user = os.getenv("AV_SMTP_USER")
     password = os.getenv("AV_SMTP_PASSWORD")
     port = int(os.getenv("AV_SMTP_PORT", "587"))
-    if not brevo.STORE.is_file() and (data / "gmail.enc").exists():
+    if not brevo.configured() and (data / "gmail.enc").exists():
         sender, password = cipher.decrypt((data / "gmail.enc").read_bytes()).decode().split("\n")
         user, host, port = sender, "smtp.gmail.com", 465
-    if not brevo.STORE.is_file() and (not host or not sender):
+    if not brevo.configured() and (not host or not sender):
         return "SMTP not configured"
     origin = urlsplit(base)
     if origin.scheme != "https" or not origin.hostname or origin.path or origin.query or origin.fragment or origin.username:
@@ -57,7 +57,7 @@ def deliver(address, token):
         "This does not mark attendance. Please do not forward this email.\n\n"
         + base + "/#verify=" + token + "\n\nContact your lecturer if you did not register."
     )
-    if brevo.STORE.is_file():
+    if brevo.configured():
         return brevo.send(brevo.credentials(),address,str(message["Subject"]),
                           message.get_content(),hashlib.sha256(token.encode()).hexdigest())
     message["From"] = sender
