@@ -6,12 +6,12 @@ $sdk="$HOME\AppData\Local\Android\Sdk"
 $b="$sdk\build-tools\35.0.0"
 $jar="$sdk\platforms\android-36\android.jar"
 New-Item -ItemType Directory -Force build,build/classes,build/dex | Out-Null
-javac --release 11 -classpath $jar -d build/classes Main.java
+javac -encoding UTF-8 --release 11 -classpath $jar -d build/classes Main.java
 if($LASTEXITCODE){throw "javac"}
 jar cf build/classes.jar -C build/classes .
 & "$b\d8.bat" --min-api 31 --lib $jar --output build/dex build/classes.jar
 if($LASTEXITCODE){throw "dex"}
-& "$b\aapt2.exe" compile --dir res -o build/res.zip
+& "$b\aapt2.exe" compile res\drawable\attendvision.png -o build/res.zip
 if($LASTEXITCODE){throw "resources"}
 & "$b\aapt2.exe" link -I $jar build/res.zip --manifest AndroidManifest.xml -o build/app.apk
 if($LASTEXITCODE){throw "manifest"}

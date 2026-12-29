@@ -27,35 +27,98 @@ public class Main extends Activity {
  static final String PREFIX="a77e11ce";
  protected void onCreate(Bundle b){
   super.onCreate(b);
-  LinearLayout col=new LinearLayout(this);
-  col.setOrientation(LinearLayout.VERTICAL);col.setPadding(40,100,40,20);
-  TextView title=new TextView(this);title.setText("AttendVision");title.setTextSize(26);col.addView(title);
-  TextView help=new TextView(this);help.setText("Enter the trusted HTTPS address provided by your college. Keep the app open during check-in.");col.addView(help);
-  EditText input=new EditText(this);input.setSingleLine();input.setHint("https://college.example");input.setText(getPreferences(0).getString("server_v3",""));col.addView(input);
-  for(String role:new String[]{"Student check-in","Lecturer dashboard"}){
-   Button btn=new Button(this);btn.setText(role);col.addView(btn);
-   btn.setOnClickListener(v->{
-    try{
-     Uri uri=Uri.parse(input.getText().toString().trim());
-     if(!"https".equals(uri.getScheme())||uri.getHost()==null||uri.getUserInfo()!=null||!uri.getEncodedAuthority().matches("[A-Za-z0-9.-]+(:[0-9]+)?"))throw new Exception();
-     origin="https://"+uri.getEncodedAuthority();
-     alias="av-"+origin;
-     getPreferences(0).edit().putString("server_v3",origin).apply();
-     open(role.startsWith("Student"));
-    }catch(Exception ex){input.setError("Use a valid HTTPS server address");}
-   });
-  }
-  ScrollView scroll=new ScrollView(this);scroll.addView(col);setContentView(scroll);
-  requestPermissions(new String[]{"android.permission.BLUETOOTH_CONNECT","android.permission.BLUETOOTH_SCAN","android.permission.BLUETOOTH_ADVERTISE","android.permission.CAMERA"},1);
+  origin="https://attendvission.onrender.com";
+  alias="av-"+origin;
+  home();
+  requestPermissions(new String[]{"android.permission.BLUETOOTH_CONNECT","android.permission.BLUETOOTH_SCAN","android.permission.BLUETOOTH_ADVERTISE"},1);
  }
- boolean trusted(String url){return url!=null&&url.startsWith(origin+"/");}
- void open(boolean student){
+ PermissionRequest pendingCamera;
+ static final int CAMERA_REQUEST=102;
+ void cancelPermission(){
+  if(pendingCamera!=null){
+   PermissionRequest old=pendingCamera;
+   pendingCamera=null;
+   old.deny();
+  }
+ }
+ public void onRequestPermissionsResult(int request,String[] names,int[] grants){
+  super.onRequestPermissionsResult(request,names,grants);
+  if(request!=CAMERA_REQUEST||pendingCamera==null)return;
+  PermissionRequest r=pendingCamera;
+  pendingCamera=null;
+  if(web!=null&&trusted(web.getUrl())&&cameraAllowed()){
+   r.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
+  }else{
+   r.deny();
+   Toast.makeText(this,"Allow Camera in Settings > Apps > AttendVision > Permissions, then try again.",Toast.LENGTH_LONG).show();
+  }
+ }
+ boolean cameraAllowed(){
+  return checkSelfPermission(android.Manifest.permission.CAMERA)==android.content.pm.PackageManager.PERMISSION_GRANTED;
+ }
+ ValueCallback<Uri[]> picker;
+ int dp(int n){return Math.round(n*getResources().getDisplayMetrics().density);}
+ TextView label(LinearLayout box,String text,int size){
+  TextView t=new TextView(this);t.setText(text);t.setTextSize(size);
+  t.setTextColor(0xff13343c);t.setPadding(0,dp(8),0,dp(12));box.addView(t);return t;
+ }
+ void button(LinearLayout box,String text,View.OnClickListener action){
+  Button b=new Button(this);b.setText(text);b.setAllCaps(false);b.setTextColor(0xffffffff);
+  b.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff10695e));
+  b.setOnClickListener(action);box.addView(b,-1,dp(60));
+ }
+ void home(){
+  cancelPermission();
+  if(web!=null){clear();web.destroy();web=null;}
+  ScrollView page=new ScrollView(this);page.setBackgroundColor(0xfff3f8f7);
+  LinearLayout box=new LinearLayout(this);box.setOrientation(LinearLayout.VERTICAL);
+  box.setPadding(dp(24),dp(60),dp(24),dp(56));page.addView(box);
+  ImageView logo=new ImageView(this);logo.setImageDrawable(getApplicationInfo().loadIcon(getPackageManager()));
+  box.addView(logo,dp(68),dp(68));
+  label(box,"AttendVision",32).setTypeface(null,1);
+  label(box,"Choose how to continue",17);
+  button(box,"Student check-in",v->open("/#nearby"));
+  button(box,"Lecturer and admin sign-in",v->open("/"));
+  label(box,"",10);
+  label(box,"Registration or face verification",18).setTypeface(null,1);
+  EditText link=new EditText(this);link.setHint("Paste your private link");link.setSingleLine();
+  link.setSaveEnabled(false);link.setInputType(0x81);box.addView(link);
+  button(box,"Open private link",v->{
+   String url=link.getText().toString().trim();
+   if(!trusted(url)||!url.substring(origin.length()).matches("/#(verify|join)=[A-Za-z0-9_-]{43}")){
+    link.setError("Use a complete AttendVision registration or verification link.");return;
+   }
+   open(url.substring(origin.length()));
+  });
+  label(box,"Internet required. Keep the app open for Bluetooth check-in.",14);
+  setContentView(page);
+ }
+ boolean trusted(String url){return url!=null&&(url.equals(origin)||url.startsWith(origin+"/"));}
+ void open(String path){
   web=new WebView(this);
   WebSettings settings=web.getSettings();
+  settings.setMediaPlaybackRequiresUserGesture(false);
   settings.setJavaScriptEnabled(true);settings.setDomStorageEnabled(true);
   settings.setAllowFileAccess(false);settings.setAllowContentAccess(false);
   settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
   web.setWebViewClient(new WebViewClient(){
+   int retries;
+   void retry(WebView view){
+    if(view!=web)return;
+    if(++retries<=4){
+     Toast.makeText(Main.this,"Waiting for AttendVision. Retrying in 15 seconds…",Toast.LENGTH_LONG).show();
+     view.postDelayed(()->{if(view==web)view.loadUrl(origin+path);},15000);
+    }else{
+     home();
+     Toast.makeText(Main.this,"Server unavailable. Check your connection and try again.",Toast.LENGTH_LONG).show();
+    }
+   }
+   public void onReceivedHttpError(WebView v,WebResourceRequest r,WebResourceResponse response){
+    if(r.isForMainFrame()&&response.getStatusCode()>=500)retry(v);
+   }
+   public void onReceivedError(WebView v,WebResourceRequest r,WebResourceError e){
+    if(r.isForMainFrame())retry(v);
+   }
    public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest req){return !trusted(req.getUrl().toString());}
    public WebResourceResponse shouldInterceptRequest(WebView v,WebResourceRequest req){
     String url=req.getUrl().toString();
@@ -64,15 +127,46 @@ public class Main extends Activity {
    }
   });
   web.setWebChromeClient(new WebChromeClient(){
+   public boolean onShowFileChooser(WebView v,ValueCallback<Uri[]> cb,FileChooserParams params){
+    if(!trusted(v.getUrl()))return false;
+    if(picker!=null)picker.onReceiveValue(null);
+    picker=cb;
+    android.content.Intent intent=params.createIntent();
+    intent.putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE,params.getMode()==FileChooserParams.MODE_OPEN_MULTIPLE);
+    try{startActivityForResult(intent,101);}catch(Exception e){picker=null;cb.onReceiveValue(null);}
+    return true;
+   }
    public void onPermissionRequest(PermissionRequest r){
-    if(trusted(r.getOrigin().toString())&&Arrays.asList(r.getResources()).contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE))
-     r.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
-    else r.deny();
+    if(!trusted(r.getOrigin().toString())||!Arrays.asList(r.getResources()).contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)){
+     r.deny();return;
+    }
+    if(cameraAllowed()){
+     r.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});return;
+    }
+    if(pendingCamera!=null){r.deny();return;}
+    pendingCamera=r;
+    requestPermissions(new String[]{android.Manifest.permission.CAMERA},CAMERA_REQUEST);
+   }
+   public void onPermissionRequestCanceled(PermissionRequest r){
+    if(pendingCamera==r)pendingCamera=null;
    }
   });
   web.addJavascriptInterface(new Bridge(),"Nearby");
-  setContentView(web);web.loadUrl(origin+(student?"/#nearby":"/"));
+  setContentView(web);web.loadUrl(origin+path);
  }
+ protected void onActivityResult(int req,int result,android.content.Intent data){
+  super.onActivityResult(req,result,data);
+  if(req!=101||picker==null)return;
+  ArrayList<Uri> files=new ArrayList<>();
+  if(result==RESULT_OK&&data!=null){
+   android.content.ClipData clip=data.getClipData();
+   if(clip!=null){for(int i=0;i<clip.getItemCount();i++)files.add(clip.getItemAt(i).getUri());}
+   else files.add(data.getData());
+  }
+  files.removeIf(uri->uri==null||!"content".equals(uri.getScheme()));
+  picker.onReceiveValue(files.isEmpty()?null:files.toArray(new Uri[0]));picker=null;
+ }
+ public void onBackPressed(){if(web!=null)home();else super.onBackPressed();}
  void emit(String msg){runOnUiThread(()->{if(web!=null&&trusted(web.getUrl()))web.evaluateJavascript("window.bleEvent?.("+JSONObject.quote(msg)+")",null);});}
  BluetoothAdapter adapter(){
   BluetoothAdapter a=getSystemService(BluetoothManager.class).getAdapter();
@@ -137,5 +231,5 @@ public class Main extends Activity {
  }
  protected void onResume(){super.onResume();foreground=true;if(web!=null)emit("Resume Bluetooth");}
  protected void onPause(){foreground=false;clear();super.onPause();}
- protected void onDestroy(){clear();if(web!=null)web.destroy();super.onDestroy();}
+ protected void onDestroy(){cancelPermission();clear();if(web!=null)web.destroy();super.onDestroy();}
 }
