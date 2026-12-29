@@ -30,7 +30,54 @@ public class Main extends Activity {
   origin="https://attendvission.onrender.com";
   alias="av-"+origin;
   home();
-  requestPermissions(new String[]{"android.permission.BLUETOOTH_CONNECT","android.permission.BLUETOOTH_SCAN","android.permission.BLUETOOTH_ADVERTISE"},1);
+  if(!getPreferences(0).getBoolean("permissions42",false)){
+   getPreferences(0).edit().putBoolean("permissions42",true).apply();
+   askPermissions(true);
+  }
+ }
+ static final int SETUP=103, RADIO_PERMISSION=104, ENABLE_BT=105;
+ static final String[] NEARBY={android.Manifest.permission.BLUETOOTH_CONNECT,
+    android.Manifest.permission.BLUETOOTH_SCAN,android.Manifest.permission.BLUETOOTH_ADVERTISE};
+ String pendingRadio;
+ boolean waiting, declined, fromSettings;
+ TextView permissions;
+ boolean nearbyAllowed(){
+  for(String name:NEARBY)if(checkSelfPermission(name)!=android.content.pm.PackageManager.PERMISSION_GRANTED)return false;
+  return true;
+ }
+ void showStatus(){
+  if(permissions!=null)permissions.setText("Camera: "+(cameraAllowed()?"allowed":"off")+
+      "   ·   Nearby devices: "+(nearbyAllowed()?"allowed":"off"));
+ }
+ void askPermissions(boolean all){
+  ArrayList<String> missing=new ArrayList<>();
+  if(all&&!cameraAllowed())missing.add(android.Manifest.permission.CAMERA);
+  for(String name:NEARBY)if(checkSelfPermission(name)!=android.content.pm.PackageManager.PERMISSION_GRANTED)missing.add(name);
+  if(!missing.isEmpty()){
+   waiting=true;
+   requestPermissions(missing.toArray(new String[0]),all?SETUP:RADIO_PERMISSION);
+  }else showStatus();
+ }
+ void settings(String why){
+  if(isFinishing()||isDestroyed())return;
+  new android.app.AlertDialog.Builder(this).setTitle("Allow access")
+   .setMessage(why+" Open Permissions in Android app settings to allow access.")
+   .setNegativeButton("Not now",null)
+   .setPositiveButton("Open settings",(d,i)->{
+    fromSettings=true;
+    startActivity(new android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+        Uri.parse("package:"+getPackageName())));
+   }).show();
+ }
+ void resumeRadio(){
+  if(!foreground||waiting||pendingRadio==null||web==null)return;
+  String value=pendingRadio;
+  pendingRadio=null;
+  start(value);
+ }
+ void deniedRadio(String message){
+  declined=true;waiting=false;pendingRadio=null;
+  emit(message);
  }
  PermissionRequest pendingCamera;
  static final int CAMERA_REQUEST=102;
@@ -43,6 +90,17 @@ public class Main extends Activity {
  }
  public void onRequestPermissionsResult(int request,String[] names,int[] grants){
   super.onRequestPermissionsResult(request,names,grants);
+  showStatus();
+  if(request==SETUP||request==RADIO_PERMISSION){
+   waiting=false;
+   if(request==SETUP){
+    if(!cameraAllowed()||!nearbyAllowed())settings("Camera is used for face scans. Nearby devices is used for Bluetooth attendance.");
+   }else if(!nearbyAllowed()){
+    deniedRadio("Nearby devices permission is off. Allow it, then try again.");
+    settings("Bluetooth attendance needs Nearby devices.");
+   }else resumeRadio();
+   return;
+  }
   if(request!=CAMERA_REQUEST||pendingCamera==null)return;
   PermissionRequest r=pendingCamera;
   pendingCamera=null;
@@ -50,7 +108,7 @@ public class Main extends Activity {
    r.grant(new String[]{PermissionRequest.RESOURCE_VIDEO_CAPTURE});
   }else{
    r.deny();
-   Toast.makeText(this,"Allow Camera in Settings > Apps > AttendVision > Permissions, then try again.",Toast.LENGTH_LONG).show();
+   settings("Allow Camera to scan faces, then retry.");
   }
  }
  boolean cameraAllowed(){
@@ -68,6 +126,7 @@ public class Main extends Activity {
   b.setOnClickListener(action);box.addView(b,-1,dp(60));
  }
  void home(){
+  declined=false;pendingRadio=null;
   cancelPermission();
   if(web!=null){clear();web.destroy();web=null;}
   ScrollView page=new ScrollView(this);page.setBackgroundColor(0xfff3f8f7);
@@ -91,6 +150,12 @@ public class Main extends Activity {
    open(url.substring(origin.length()));
   });
   label(box,"Internet required. Keep the app open for Bluetooth check-in.",14);
+  permissions=label(box,"",14);
+  showStatus();
+  button(box,"Check permissions",v->{
+   if(cameraAllowed()&&nearbyAllowed())Toast.makeText(this,"All required permissions are allowed.",Toast.LENGTH_SHORT).show();
+   else askPermissions(true);
+  });
   setContentView(page);
  }
  boolean trusted(String url){return url!=null&&(url.equals(origin)||url.startsWith(origin+"/"));}
@@ -156,6 +221,12 @@ public class Main extends Activity {
  }
  protected void onActivityResult(int req,int result,android.content.Intent data){
   super.onActivityResult(req,result,data);
+  if(req==ENABLE_BT){
+   waiting=false;
+   if(result==RESULT_OK)resumeRadio();
+   else deniedRadio("Bluetooth is off. Stop and start again to enable it.");
+   return;
+  }
   if(req!=101||picker==null)return;
   ArrayList<Uri> files=new ArrayList<>();
   if(result==RESULT_OK&&data!=null){
@@ -180,11 +251,23 @@ public class Main extends Activity {
   getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
  }
  void start(String value){
-  clear();if(!foreground)return;
+  if(web==null||declined||value==null||(!value.equals("listen")&&!value.matches("a77e11ce[0-9a-f]{24}")))return;
+  if(waiting||!foreground){pendingRadio=value;return;}
+  clear();
+  if(!nearbyAllowed()){pendingRadio=value;askPermissions(false);return;}
+  BluetoothAdapter device=getSystemService(BluetoothManager.class).getAdapter();
+  if(device==null){emit("This device does not support Bluetooth.");return;}
+  if(!device.isEnabled()){
+   pendingRadio=value;waiting=true;
+   try{startActivityForResult(new android.content.Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE),ENABLE_BT);}
+   catch(Exception e){deniedRadio("Turn Bluetooth on in Android settings and retry.");}
+   return;
+  }
   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
   try{
    if(value.equals("listen")){
     scanner=adapter().getBluetoothLeScanner();
+    if(scanner==null){clear();emit("Bluetooth scanner unavailable. Turn Bluetooth off and back on.");return;}
     listener=new ScanCallback(){
      public void onScanFailed(int code){emit("Scan failed. Check Bluetooth permissions.");}
      public void onScanResult(int type,ScanResult r){
@@ -202,6 +285,7 @@ public class Main extends Activity {
    }else{
     if(!value.matches("a77e11ce[0-9a-f]{24}"))throw new IllegalArgumentException();
     broadcaster=adapter().getBluetoothLeAdvertiser();
+    if(broadcaster==null){clear();emit("This phone cannot broadcast Bluetooth LE.");return;}
     ParcelUuid id=new ParcelUuid(new UUID(Long.parseUnsignedLong(value.substring(0,16),16),Long.parseUnsignedLong(value.substring(16),16)));
     adv=new AdvertiseCallback(){
       public void onStartFailure(int code){emit("Broadcast failed. Check BLE advertising support.");}
@@ -213,7 +297,7 @@ public class Main extends Activity {
  }
  public class Bridge{
   @JavascriptInterface public void radio(String value){runOnUiThread(()->start(value));}
-  @JavascriptInterface public void stop(){runOnUiThread(()->clear());}
+  @JavascriptInterface public void stop(){runOnUiThread(()->{declined=false;pendingRadio=null;clear();});}
   @JavascriptInterface public String evidence(String code){
    String b=lastBeacon;int db=strength;
    if(!foreground||b.isEmpty()||SystemClock.elapsedRealtime()-lastSeen>3000||!code.matches("[A-Z0-9]{0,10}"))return "";
@@ -229,7 +313,11 @@ public class Main extends Activity {
    }catch(Exception e){return "";}
   }
  }
- protected void onResume(){super.onResume();foreground=true;if(web!=null)emit("Resume Bluetooth");}
+ protected void onResume(){super.onResume();foreground=true;showStatus();
+  if(fromSettings){fromSettings=false;declined=false;}
+  if(waiting)return;
+  if(pendingRadio!=null)resumeRadio();
+  else if(web!=null&&!declined)emit("Resume Bluetooth");}
  protected void onPause(){foreground=false;clear();super.onPause();}
  protected void onDestroy(){cancelPermission();clear();if(web!=null)web.destroy();super.onDestroy();}
 }
