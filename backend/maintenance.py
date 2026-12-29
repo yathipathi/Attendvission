@@ -51,11 +51,15 @@ def lifespan(engine, data, cleanup_callback):
                 stop.wait(3600)
 
         thread = threading.Thread(target=worker, daemon=True)
+        from .brevo import worker as track_mail
+        tracker = threading.Thread(target=track_mail, args=(engine,stop), daemon=True)
+        tracker.start()
         thread.start()
         try:
             yield
         finally:
             stop.set()
+            tracker.join(timeout=2)
             thread.join(timeout=5)
 
     return manage

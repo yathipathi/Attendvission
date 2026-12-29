@@ -52,6 +52,7 @@ with tempfile.TemporaryDirectory() as tmp:
     def link(action):
         return post("links", group="A", action=action)["link"]["token"]
 
+    post("links",group="A",action="manual")
     token = link("create")
 
     def lookup(code, status=200):
@@ -65,7 +66,7 @@ with tempfile.TemporaryDirectory() as tmp:
     link("enable")
     buf = io.BytesIO()
     Image.new("RGB", (256, 256)).save(buf, "JPEG")
-    files = [("file", ("photo.jpg", buf.getvalue()))] * 3
+    files = [("file", ("photo.jpg", buf.getvalue()))] * 5
     v = a.np.zeros(128, dtype="float32")
     v[0] = 1
 
@@ -73,7 +74,7 @@ with tempfile.TemporaryDirectory() as tmp:
         with patch.object(
             a.vision,
             "scan",
-            side_effect=[[([0, 0, 1, 1], v, x)] for x in [0, -0.2, 0.2]],
+            side_effect=[[([0, 0, 1, 1], v, x, y)] for x,y in [(0,.5),(.2,.5),(-.2,.5),(0,.35),(0,.65)]],
         ):
             r = guest.post(
                 "/api/join/submit",
@@ -82,6 +83,12 @@ with tempfile.TemporaryDirectory() as tmp:
             )
             assert r.status_code == status, r.text
 
+    for step in (1,2):
+        assert a.pose_hint(step, ([],v,0,.5), 0,.5)
+    for step in (3,4):
+        assert not a.pose_hint(step, ([],v,0,.5),0,.5)
+    assert a.pose_hint(3, ([],v,0,.7),0,.5)
+    assert a.pose_hint(4, ([],v,0,.3),0,.5)
     submit(one, 403, False)
     submit(one, 200)
     submit(one, 400)
@@ -100,6 +107,56 @@ with tempfile.TemporaryDirectory() as tmp:
     lookup(two, 400)
     post("registration/2/reset")
     lookup(two)
+    assert post("links",group="A",action="hybrid")["hybrid"]
+    submit(one,200)
+    assert post("links",group="A",action="view")["entries"][0]["state"]=="Pending"
+    post("registration/1/reset")
+    with a.Session(a.engine) as s:
+        s.get(a.Student,1).info={"email":"student@example.test"}
+        s.commit()
+
+    def reference(vec):
+        with patch.object(a.vision,"scan",return_value=[([],vec)]):
+            r=c.post("/api/reference/1", files=files[:1], data={"consent":"true"})
+            assert r.status_code==200,r.text
+
+    other=a.np.roll(v,1)
+    reference(other)
+    submit(one,200)
+    assert "uncertain" in post("links",group="A",action="view")["reviews"]["1"]["reason"]
+    post("registration/1/reset")
+    reference(v)
+    with patch.dict(os.environ,AV_PUBLIC_URL="https://example.test",AV_SMTP_HOST="smtp.example.test",
+                    AV_SMTP_FROM="sender@example.test",AV_SMTP_PORT="587",AV_SMTP_USER=""), patch("smtplib.SMTP") as server:
+        submit(one,200)
+        mail=server.return_value.__enter__.return_value
+        mail.starttls.assert_called_once()
+        message=mail.send_message.call_args.args[0]
+        assert message["To"]=="student@example.test"
+        ticket=message.get_content().split("#verify=")[1].split()[0]
+        assert post("links",group="A",action="view")["entries"][0]["state"]=="Approved"
+
+    def verify(ticket,vec,status=200):
+        with patch.object(a.vision,"scan",return_value=[([],vec)]):
+            r=guest.post("/api/verify-registration",files=files[:1],data={"token":ticket})
+            assert r.status_code==status,r.text
+            return r.json().get("match")
+
+    assert verify(ticket,v) and not verify(ticket,other)
+    submit(two,200)
+    assert "duplicate" in post("links",group="A",action="view")["reviews"]["2"]["reason"]
+    post("registration/2/approve",400)
+    post("registration/2/reset")
+    with patch.object(a,"deliver",side_effect=OSError()):
+        replacement=post("registration/1/resend")["token"]
+    verify(ticket,v,400)
+    assert verify(replacement,v)
+    with a.Session(a.engine) as s:
+        s.get(a.Review,1).expires=1
+        s.commit()
+    verify(replacement,v,400)
+    post("registration/1/reset")
+    print("PASS hybrid approval, duplicate review, SMTP simulation, selfie match, link rotation and expiry")
     fresh = link("create")
     lookup(one, 400)
     token = fresh

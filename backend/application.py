@@ -120,6 +120,8 @@ def roster(s, l):
 
 
 def cleanup(s):
+    s.query(Review).filter(Review.until <= time.time()).update({"reference": None})
+    s.query(Review).filter(Review.expires <= time.time()).update({"ticket": None})
     s.query(Submission).filter(
         Submission.state == "Pending", Submission.stamp < time.time() - 7 * 86400
     ).delete()
@@ -591,6 +593,7 @@ def store(s, u, p):
         "College ID must be exactly 10 letters or digits",
     )
     if p.id and code.upper() != (a.college_id or ""):
+        s.query(Review).filter_by(student=a.id).delete()
         check(
             not s.get(Submission, a.id),
             "Reset self-registration before changing the college ID",
@@ -702,6 +705,7 @@ def enroll(
     v /= np.linalg.norm(v)
     with lock:
         unique_template(s, id, np.stack(vectors))
+        s.query(Review).filter_by(student=id).delete()
         a.face = cipher.encrypt(
             np.stack([v] + vectors if len(vectors) > 1 else vectors)
             .astype(np.float32)
@@ -718,6 +722,7 @@ def withdraw(id: int, u=Depends(auth), s=Depends(db)):
     a = s.get(Student, id)
     need(a)
     allowed(s, u, a.group)
+    s.query(Review).filter_by(student=id).delete()
     s.query(Submission).filter_by(student=id).delete()
     a.face = a.expires = None
     commit(s, u, f"Profile deleted {id}")
@@ -1126,6 +1131,85 @@ import base64, re
 from PIL import Image, ImageOps
 
 
+from backend.models import ApprovalPolicy, Review
+from backend.approval_mail import deliver, public_url, mail_ready, brevo
+from fastapi import BackgroundTasks, File
+import hashlib
+
+
+def hybrid(s, group):
+    policy = s.get(ApprovalPolicy, group)
+    return policy.hybrid if policy else True
+
+
+def send_check(sid, ticket, raw):
+    with Session(engine) as s:
+        review = s.get(Review, sid)
+        a = s.get(Student, sid)
+        if not review or review.ticket != ticket or not a or not a.face:
+            return
+        address = (a.info or {}).get("email", "").strip()
+        s.rollback()
+        try:
+            status = deliver(address, raw)
+        except Exception:
+            status = "Email status unknown. Check provider logs before resending."
+        s.query(Review).filter_by(student=sid, ticket=ticket).update({"mail": status})
+        s.commit()
+
+
+def issue_check(s, a, review, tasks):
+    check(a.face and a.expires > time.time() and (a.info or {}).get("status") != "Inactive",
+          "Active enrollment required")
+    raw = secrets.token_urlsafe(32)
+    review.ticket = hashlib.sha256(raw.encode()).hexdigest()
+    review.expires = min(a.expires, int(time.time()) + 86400)
+    review.mail = "Queued"
+    tasks.add_task(send_check, a.id, review.ticket, raw)
+    return raw
+
+
+@app.post("/api/verify-registration")
+def verify_registration(request: Request, token: str = Form(...), file: UploadFile = File(...), s=Depends(db)):
+    throttle("verify:" + request.client.host)
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    review = s.scalar(select(Review).where(Review.ticket == digest))
+    check(review and review.expires > time.time(), "Test link expired or replaced. Ask your lecturer for a new one.")
+    a = s.get(Student, review.student)
+    check(a and a.face and a.expires > time.time() and (a.info or {}).get("status") != "Inactive",
+          "Registration unavailable")
+    faces = analyze(file, True)
+    check(len(faces)==1 and faces[0][1] is not None, "Use one clear, well-lit selfie.")
+    v = faces[0][1]
+    reference = np.frombuffer(cipher.decrypt(a.face.encode()), np.float32).reshape(-1, v.size)
+    return {"match": bool(v @ reference[0] >= .55)}
+
+
+@app.post("/api/reference/{id}")
+def reference_photo(id: int, file: UploadFile, consent: bool = Form(...), u=Depends(auth), s=Depends(db)):
+    a = s.get(Student, id)
+    need(a and consent)
+    allowed(s, u, a.group)
+    check(a.college_id and not a.face and not s.get(Submission,id), "Set a college ID and reset any existing registration first.")
+    faces = analyze(file, True)
+    check(len(faces)==1 and faces[0][1] is not None, "Upload one clear official portrait.")
+    review = Review(student=id, reference=cipher.encrypt(np.asarray(faces[0][1],np.float32).tobytes()).decode(),
+                    until=int(time.time()) + min(7,settings(s).retention)*86400)
+    s.merge(review)
+    commit(s,u,f"Official portrait and consent verified {id}")
+
+
+def assess_registration(s, a, review, vectors):
+    if not hybrid(s,a.group):
+        return "Manual review"
+    if not review.reference or review.until <= time.time():
+        return "No current official portrait"
+    ref = np.frombuffer(cipher.decrypt(review.reference.encode()),np.float32)
+    if ref.size != vectors.shape[1] or np.min(vectors @ ref) < .60:
+        return "Official portrait match uncertain"
+    return "Automatic approval"
+
+
 class LinkAction(BaseModel):
     group: str
     action: str
@@ -1149,7 +1233,9 @@ def manage_links(p: LinkAction, u=Depends(auth), s=Depends(db)):
     allowed(s, u, p.group)
     with lock:
         link = s.get(Invite, p.group)
-        if p.action == "create":
+        if p.action in ("manual","hybrid"):
+            s.merge(ApprovalPolicy(group=p.group, hybrid=p.action=="hybrid"))
+        elif p.action == "create":
             link = link or Invite(group=p.group)
             link.owner = u.id
             link.token = secrets.token_urlsafe(32)
@@ -1183,7 +1269,11 @@ def manage_links(p: LinkAction, u=Depends(auth), s=Depends(db)):
             )
         return dict(
             link=public(link, "token", "expires", "enabled") if link else None,
-            entries=entries,
+            public_url=public_url(), mail_ready=mail_ready(), brevo_connected=brevo.STORE.is_file(),
+            entries=entries, hybrid=hybrid(s,p.group),
+            reviews={r.student: dict(reason=r.reason, mail=r.mail,
+                         trusted=bool(r.reference and r.until>time.time()))
+                     for r in s.scalars(select(Review).join(Student, Student.id==Review.student).where(Student.group==p.group))},
         )
 
 
@@ -1246,8 +1336,57 @@ def unique_template(s, sid, vectors):
         )
 
 
+def pose_hint(step, row, x, y):
+    if row is None:
+        return "No face detected. Look toward the camera and make a smaller movement."
+    if row[1] is None:
+        return {
+            "Partial view": "Move back slightly so your forehead and chin fit inside the circle.",
+            "Too distant": "Move closer to the camera.",
+            "Blurred": "Hold still for a moment so the camera can focus.",
+            "Check lighting": "Face a light source and avoid bright light behind you.",
+        }.get(row[4] if len(row)>4 else None, "Center your face and hold still.")
+    dx, dy = row[2] - x, row[3] - y
+    if step >= 3 and abs(dx) >= .16:
+        return "Turn back to face the camera."
+    # The front-camera preview is mirrored. The actual image is not.
+    passed = (
+        abs(row[2]) < .16 and .25 < row[3] < .85,
+        dx > .10 and abs(dy) < .22,
+        dx < -.10 and abs(dy) < .22,
+        # Browser checks expressions over time. Validate frontal stills here.
+        abs(dy) < .18,
+        abs(dy) < .18,
+    )
+    return "" if passed[step] else (
+        "Face the camera at eye level.", "Turn your head slightly left.",
+        "Turn your head slightly right.", "Look straight ahead after blinking.",
+        "Face forward and smile.",
+    )[step]
+
+
+@app.post("/api/join/pose")
+def guide(request: Request, file: UploadFile, token: str = Form(...),
+          college_id: str = Form(...), consent: bool = Form(...),
+          step: int = Form(..., ge=0, le=4), x: float = Form(0), y: float = Form(0),
+          s=Depends(db)):
+    need(consent, "Consent is required")
+    candidate(s, token, college_id)
+    throttle("guide:" + request.client.host + ":" + college_id.upper())
+    check(0 < file.size <= 1200000, "Use a smaller camera image.")
+    faces = analyze(file, True, True)
+    if len(faces) > 1:
+        return dict(hint="More than one face detected. Keep only your face in the circle.")
+    row = faces[0] if faces else None
+    hint = pose_hint(step, row, x, y)
+    if hint:
+        return dict(hint=hint)
+    return dict(hint="", x=row[2], y=row[3])
+
+
 @app.post("/api/join/submit")
 def submit_registration(
+    tasks: BackgroundTasks,
     request: Request,
     file: list[UploadFile],
     token: str = Form(...),
@@ -1258,8 +1397,8 @@ def submit_registration(
     throttle("photo:" + request.client.host)
     need(consent, "Consent is required")
     check(
-        len(file) == 3 and sum(f.size or 0 for f in file) <= 6000000,
-        "Capture three clear photos",
+        len(file) == 5 and sum(f.size or 0 for f in file) <= 6000000,
+        "Capture all five guided views",
     )
     candidate(s, token, college_id)
     poses = []
@@ -1270,15 +1409,13 @@ def submit_registration(
             "Keep one clear face in each frame. Retake the photos.",
         )
         poses.append(faces[0])
-    x, y, z = [row[2] for row in poses]
-    check(
-        abs(x) < 0.18 and y - x < -0.1 and z - x > 0.1,
-        "Face forward, then turn toward each indicated edge of the preview.",
-    )
+    for step, row in enumerate(poses):
+        hint = pose_hint(step, row, poses[0][2], poses[0][3])
+        check(not hint, hint)
     vectors = np.stack([row[1] for row in poses]).astype(np.float32)
     check(
         float(np.min(vectors @ vectors.T)) >= 0.48,
-        "Use the same face and turn slightly. Retake all three.",
+        "Use the same face and turn slightly. Retake all five views.",
     )
     file[0].file.seek(0)
     out = io.BytesIO()
@@ -1289,42 +1426,61 @@ def submit_registration(
     s.rollback()
     with lock:
         a = candidate(s, token, college_id)
-        unique_template(s, a.id, vectors)
+        review = s.get(Review,a.id) or Review(student=a.id)
+        review.reason = assess_registration(s,a,review,vectors)
+        try:
+            unique_template(s,a.id,vectors)
+        except HTTPException as exc:
+            if not hybrid(s,a.group) or "duplicate" not in exc.detail:
+                raise
+            review.reason = "Possible duplicate. Resolve before approval."
+        auto = review.reason == "Automatic approval"
+        review.reference = review.until = None
+        review.ticket = review.mail = review.expires = None
+        s.add(review)
         v = vectors.mean(axis=0)
         bundle = np.vstack([v / np.linalg.norm(v), vectors])
-        s.add(
-            Submission(
-                student=a.id,
-                college_id=a.college_id,
-                state="Pending",
-                stamp=int(time.time()),
-                preview=cipher.encrypt(out.getvalue()).decode(),
-                template=cipher.encrypt(bundle.tobytes()).decode(),
-            )
-        )
-        notify(
-            s, s.get(Invite, a.group).owner, "Review student registration · " + a.group
-        )
+        template = cipher.encrypt(bundle.tobytes()).decode()
+        state = "Approved" if auto else "Pending"
+        stamp = int(time.time())
+        s.add(Submission(student=a.id,college_id=a.college_id,state=state,stamp=stamp,
+            preview=None if auto else cipher.encrypt(out.getvalue()).decode(),
+            template=None if auto else template))
+        if auto:
+            a.face = template
+            a.expires = stamp + settings(s).retention * 86400
+            issue_check(s,a,review,tasks)
+        notify(s,s.get(Invite,a.group).owner, review.reason + " · " + a.group)
         s.add(
             Audit(
                 actor=None,
-                event=f"Consent and self-registration submitted {a.id}",
+                event=f"Consent and self-registration submitted {a.id} · {review.reason}",
                 stamp=int(time.time()),
             )
         )
         s.commit()
-    return {"state": "Pending"}
+    return {"state": state}
 
 
 @app.post("/api/registration/{id}/{action}")
-def registration_decision(id: int, action: str, u=Depends(auth), s=Depends(db)):
+def registration_decision(id: int, action: str, tasks: BackgroundTasks, u=Depends(auth), s=Depends(db)):
     with lock:
         a = s.get(Student, id)
         need(a)
         allowed(s, u, a.group)
         sub = s.get(Submission, id)
+        review = s.get(Review,id)
+        if action == "resend":
+            check(sub and sub.state=="Approved","Approval required")
+            review = review or Review(student=id)
+            s.add(review)
+            raw = issue_check(s,a,review,tasks)
+            commit(s,u,f"Reissued private registration test {id}")
+            return {"token":raw}
         if action == "reset":
-            check(sub or a.face, "No registration to reset")
+            if review:
+                s.delete(review)
+            check(sub or a.face or review, "No registration to reset")
             if sub:
                 s.delete(sub)
             a.face = a.expires = None
@@ -1346,7 +1502,7 @@ def registration_decision(id: int, action: str, u=Depends(auth), s=Depends(db)):
                     id,
                     np.frombuffer(
                         cipher.decrypt(sub.template.encode()), np.float32
-                    ).reshape(4, -1),
+                    ).reshape(-1, 128),
                 )
                 a.face = sub.template
                 a.expires = sub.stamp + settings(s).retention * 86400
@@ -1354,6 +1510,11 @@ def registration_decision(id: int, action: str, u=Depends(auth), s=Depends(db)):
                     a.expires > time.time(),
                     "Registration expired. Reset and try again.",
                 )
+                review = review or Review(student=id)
+                s.add(review)
+                issue_check(s,a,review,tasks)
+            if review:
+                review.reason = "Lecturer " + ("approved" if action=="approve" else "rejected")
             sub.state = "Approved" if action == "approve" else "Rejected"
             sub.preview = sub.template = None
         commit(s, u, f"Student registration {action} {id}")

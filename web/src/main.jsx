@@ -1,6 +1,6 @@
 import CardAttendance from "./CardAttendance";
 import { LecturerNear, StudentNear } from "./Nearby";
-import { Join, Registration } from "./Registration";
+import { Verify, Join, Registration } from "./Registration";
 import { Log, Devices, Charts, Calendar } from "./Tools";
 import {
   Catalog,
@@ -1571,6 +1571,8 @@ window.addEventListener("hashchange", () => location.reload());
 createRoot(document.getElementById("root")).render(
   location.hash === "#nearby" ? (
     <StudentNear api={api} />
+  ) : location.hash.startsWith("#verify=") ? (
+    <Verify api={api} />
   ) : location.hash.startsWith("#join=") ? (
     <Join api={api} />
   ) : (

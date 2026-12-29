@@ -53,14 +53,14 @@ with tempfile.TemporaryDirectory() as folder:
         )
         s.commit()
     original_scan = a.vision.scan
-    turns = iter([0, -0.21, 0.21])
+    turns = iter([(0,.5),(.21,.5),(-.21,.5),(0,.35),(0,.65)]*2)
 
     def simulate_pose(raw, enroll=False, pose=False):
         if not pose:
             return original_scan(raw, enroll)
         vector = a.np.zeros(128, dtype="float32")
         vector[0] = 1
-        return [([0, 0, 1, 1], vector, next(turns))]
+        return [([0, 0, 1, 1], vector, *next(turns))]
 
     a.vision.scan = simulate_pose
     a.isopen = lambda lesson: not lesson.final

@@ -92,8 +92,11 @@ def scan(raw, enroll=False, pose=False):
             box = [float(n) for n in r[:4] / [w, h, w, h]]
             # Nose offset relative to the midpoint between the eyes.
             offset = float((r[8] - (r[4] + r[6]) / 2) / max(abs(r[6] - r[4]), 1))
+            # Nose position along the eye-to-mouth axis, normalized for distance.
+            eyes = (r[5] + r[7]) / 2
+            pitch = float((r[9] - eyes) / max((r[11] + r[13]) / 2 - eyes, 1))
             result.append(
-                (box, vec, offset)
+                (box, vec, offset, pitch, reason)
                 if pose
                 else (box, vec, reason)
                 if reason

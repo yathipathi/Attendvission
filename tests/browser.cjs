@@ -42,11 +42,31 @@ const { chromium } = require("../.venv/tools/node_modules/playwright-core");
     await student.getByRole("checkbox").check();
     const press = (name) =>
       student.getByRole("button", { name, exact: true }).click();
+    await student.route("**/expressions-*.js", async route => {
+      const response=await route.fetch();
+      const body=(await response.text()).replace(/export\{(\w+) as loadExpressions\}/, `
+        export async function loadExpressions(){
+          const model=await $1();
+          let i=0;
+          return {close:()=>model.close(),detect:c=>{
+            model.detect(c);
+            const blink=window.testBlink && [1,3].includes(i++);
+            const categories=["eyeBlinkLeft","eyeBlinkRight","mouthSmileLeft","mouthSmileRight"].map((categoryName,k)=>({categoryName,score:k<2?Number(!!blink):Number(!!window.testSmile)}));
+            return {faceBlendshapes:[{categories}]};
+          }};
+        }`);
+      await route.fulfill({response,body});
+    });
     await press("Start camera");
-    await press("Capture");
-    await student.getByText(/2\/3/).waitFor();
-    await press("Capture");
-    await press("Capture and submit");
+    await student.getByText("Blink twice",{exact:true}).waitFor();
+    await student.waitForTimeout(6500);
+    if(await student.locator(".poseHelp").count()) throw Error("Early help");
+    await student.locator(".poseHelp").getByText(/Open both eyes/).waitFor();
+    await student.evaluate(()=>window.testBlink=true);
+    await student.getByText("View 5 of 5").waitFor({timeout:20000});
+    await student.locator(".poseHelp").waitFor({state:"detached"});
+    await student.evaluate(()=>window.testSmile=true);
+    await press("Submit for approval");
     await student.getByText("Submitted for lecturer approval").waitFor();
     await student.close();
     await click("Refresh submissions");

@@ -152,3 +152,19 @@ class PairedPhone(Base):
     public_key=Column(String,unique=True)
     approved=Column(Boolean,default=False)
     code=Column(String)
+
+class ApprovalPolicy(Base):
+    __tablename__ = "approval_policy"
+    group = Column(String, primary_key=True)
+    hybrid = Column(Boolean)
+
+
+class Review(Base):
+    __tablename__ = "registration_review"
+    student = Column(Integer, primary_key=True)
+    reference = Column(String)
+    until = Column(Integer)
+    reason = Column(String)
+    ticket = Column(String)
+    expires = Column(Integer)
+    mail = Column(String)

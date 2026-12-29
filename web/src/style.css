@@ -624,3 +624,25 @@ code {
   display: block;
   margin-bottom: 12px;
 }
+
+.poseGuide { text-align:center; }
+.poseGuide small { font-weight:700; letter-spacing:.06em; }
+.poseRing { position:relative; width:min(74vw,38vh,320px); aspect-ratio:1; margin:18px auto; padding:8px; border-radius:50%; background:conic-gradient(#26cc9a var(--done),#819caa55 0); }
+.join .poseRing video { display:block; height:100%; object-fit:cover; border-radius:50%; transform:scaleX(-1); border:3px solid #fff; }
+.poseRing b { position:absolute; bottom:-8px; left:50%; transform:translateX(-50%); background:#075949; color:white; width:52px; line-height:52px; font-size:32px; border-radius:50%; border:2px solid white; }
+.poseGuide small {color:inherit;}
+.join .poseRing video {aspect-ratio:1;object-position:center;}
+.poseRing b {bottom:auto;top:50%;left:100%;transform:translate(-65%,-50%);font-size:28px;width:44px;line-height:44px;}
+.poseHelp {display:flex;align-items:center;gap:12px;text-align:left;background:#e1f6ef;color:#103e38;border-radius:14px;padding:12px;line-height:1.45}
+.poseHelp svg {flex:none;width:clamp(48px,14vw,72px)}
+.poseHelp g {transform:translate(var(--moveX),var(--moveY))}
+@media (prefers-reduced-motion:no-preference) {
+ .poseHelp g {animation:poseDemo 2.6s ease-in-out infinite}
+ @keyframes poseDemo {0%,15%,100%{transform:translate(0,0)}55%,82%{transform:translate(var(--moveX),var(--moveY))}}
+}
+@media (prefers-reduced-motion:no-preference){
+ .blinkDemo,.smileDemo {transform-box:fill-box;transform-origin:center;animation:blinkTwice 3s infinite}
+ .smileDemo {animation:smileHold 2s infinite;transform-origin:top}
+}
+@keyframes blinkTwice {0%,30%,60%,100%{transform:scaleY(1)}15%,45%{transform:scaleY(.12)}}
+@keyframes smileHold {0%,100%{transform:scaleY(.1)}40%,80%{transform:scaleY(1.4)}}
