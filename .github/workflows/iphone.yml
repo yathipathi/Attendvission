@@ -13,7 +13,7 @@ permissions:
   contents: read
 jobs:
   iphone:
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -45,4 +45,3 @@ jobs:
           path: ios/AttendVision-private.zip
           if-no-files-found: error
           retention-days: 1
-
