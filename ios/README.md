@@ -1,0 +1,5 @@
+AttendVision iPhone 4.3 source, iOS 16+. Requires internet and the existing Render service.
+Use a Mac with Xcode 16+, command line tools and XcodeGen (brew install xcodegen).
+Run bash build.sh for a compilation check. Open AttendVision.xcodeproj and select your Apple team in Signing & Capabilities. Use a unique bundle ID if needed. Connect your iPhone and select Run for development testing.
+For a signed IPA, use an Apple Developer Program team with a registered test iPhone and signing access in Xcode. Run TEAM_ID=YOURTEAMID bash build.sh and check build/export. Install via Xcode Devices and Simulators. For TestFlight use Organizer > Distribute App > App Store Connect instead. Never commit signing credentials.
+Test in a demo class. Allow camera and Bluetooth when requested. Keep both devices awake in foreground. Start proximity on lecturer, then student listening. Test selfie, tap and automatic including device pairing. Verify duplicates and stop. Repeat with iPhone and Android in both roles. Confirm barcode and camera permissions. This source has not been compiled or device tested on iOS.

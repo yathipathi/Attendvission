@@ -1,0 +1,32 @@
+name: AttendVision
+options:
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  AttendVision:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.attendvision.near
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGN_STYLE: Automatic
+        MARKETING_VERSION: "4.3"
+        CURRENT_PROJECT_VERSION: 7
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: Info.plist
+      properties:
+        NSBluetoothAlwaysUsageDescription: Broadcast or receive a classroom signal during attendance.
+        NSCameraUsageDescription: Scan ID cards and capture attendance or registration photos.
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+schemes:
+  AttendVision:
+    build:
+      targets:
+        AttendVision: all
+    archive:
+      config: Release

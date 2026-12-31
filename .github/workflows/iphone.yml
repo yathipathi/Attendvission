@@ -1,0 +1,48 @@
+name: AttendVision iPhone
+on:
+  push:
+    branches: [main]
+    paths: ['ios/**', '.github/workflows/iphone.yml']
+  workflow_dispatch:
+    inputs:
+      sign:
+        description: Sign for registered iPhones using Apple Distribution
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  iphone:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Generate and compile iPhone application
+        working-directory: ios
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+          xcodebuild -quiet -scheme AttendVision -project AttendVision.xcodeproj -configuration Release -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Sign and verify registered-device IPA
+        if: inputs.sign && github.ref == 'refs/heads/main'
+        working-directory: ios
+        env:
+          P12_BASE64: ${{ secrets.IOS_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
+          PROFILE_BASE64: ${{ secrets.IOS_PROFILE_BASE64 }}
+          IPA_PASSWORD: ${{ secrets.IOS_IPA_PASSWORD }}
+        run: |
+          : "${IPA_PASSWORD:?Missing IOS_IPA_PASSWORD}"
+          command -v 7zz || brew install sevenzip
+          bash sign.sh
+          7zz a -tzip -mem=AES256 -p"$IPA_PASSWORD" AttendVision-private.zip AttendVision.ipa
+      - uses: actions/upload-artifact@v4
+        if: inputs.sign && github.ref == 'refs/heads/main'
+        with:
+          name: AttendVision-iPhone
+          path: ios/AttendVision-private.zip
+          if-no-files-found: error
+          retention-days: 1
+
