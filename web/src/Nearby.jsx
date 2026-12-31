@@ -1,12 +1,16 @@
 import React, { useState, useEffect, useRef } from "react";
+import { getFix, LiveRoom, EnterLink } from "./Hybrid";
 const modes = {
+  hybrid: "Smart Hybrid · link + selfie",
   face: "Bluetooth + selfie",
   tap: "Tap to check in",
   auto: "Automatic",
 };
 export function LecturerNear({ id, api, refresh, members }) {
   const [open, O] = useState(false),
-    [mode, M] = useState("face"),
+    [mode, M] = useState("hybrid"),
+    [policy, P] = useState("smart"),
+    [starting, B] = useState(false),
     [seconds, S] = useState(300),
     [threshold, T] = useState(-70),
     [status, D] = useState({ phones: [] }),
@@ -21,10 +25,14 @@ export function LecturerNear({ id, api, refresh, members }) {
       const d = await api("near/" + id + "/status");
       if (!timer.current) return;
       D(d);
+      if (d.active) {
+        M(d.mode);
+        if (d.hybrid) P(d.hybrid.policy);
+      }
       const ended = !d.active && !!last.current;
-      if (d.beacon && d.beacon !== last.current && window.Nearby) {
+      if (d.beacon && d.beacon !== last.current) {
         last.current = d.beacon;
-        window.Nearby.radio(d.beacon);
+        window.Nearby?.radio(d.beacon);
       }
       if (!d.active && last.current) {
         window.Nearby?.stop();
@@ -57,16 +65,46 @@ export function LecturerNear({ id, api, refresh, members }) {
       delete window.bleEvent;
     };
   }, [open, id]);
-  async function action(path) {
+  async function action(path, body) {
+    B(true);
+    E("");
+    let origin;
+    if (path === "start" && mode === "hybrid") {
+      E("Getting your location…");
+      try {
+        origin = await getFix();
+        E(
+          origin.accuracy > 20
+            ? "Low GPS accuracy. Check the in-person review queue."
+            : "",
+        );
+      } catch {
+        E(
+          "Allow precise location, then retry. You can also choose a Bluetooth method.",
+        );
+        B(false);
+        return;
+      }
+    }
     try {
       await api(
         "near/" + id + "/" + path,
-        path === "start" ? { mode, seconds, threshold } : {},
+        path === "start"
+          ? {
+              mode,
+              seconds: mode === "hybrid" ? 300 : seconds,
+              threshold,
+              origin,
+              policy,
+            }
+          : body || {},
       );
       await poll();
       await refresh();
     } catch (e) {
       E(e.message);
+    } finally {
+      B(false);
     }
   }
   return (
@@ -75,7 +113,36 @@ export function LecturerNear({ id, api, refresh, members }) {
       {open && (
         <div className="near">
           <h3>Proximity attendance</h3>
-          {!window.Nearby && (
+          {mode === "hybrid" && (
+            <>
+              <p>
+                20 m from your starting position · 5 minutes · no OTP. Stay in
+                place. Your location is kept in memory for this session. The
+                Android app can broadcast a fallback signal.
+              </p>
+              <label>
+                New phone approval
+                <select
+                  disabled={status.active || starting}
+                  value={policy}
+                  onChange={(e) => P(e.target.value)}
+                >
+                  <option value="smart">Smart</option>
+                  <option value="automatic">Automatic</option>
+                  <option value="manual">Manual</option>
+                </select>
+              </label>
+              <p>
+                {policy === "smart"
+                  ? "Review replacements and uncertain locations in person. Trusted phones can use Bluetooth fallback."
+                  : policy === "automatic"
+                    ? "A verified new device replaces the previous one. Bluetooth can substitute for uncertain GPS."
+                    : "Review every new device in person."}{" "}
+                A different browser counts as a new device.
+              </p>
+            </>
+          )}
+          {!window.Nearby && mode !== "hybrid" && (
             <p>
               Open Lecturer dashboard in AttendVision Nearby for Android to
               broadcast. You can monitor and approve phones here.
@@ -85,7 +152,7 @@ export function LecturerNear({ id, api, refresh, members }) {
             <label>
               Method
               <select
-                disabled={status.active}
+                disabled={status.active || starting}
                 value={mode}
                 onChange={(e) => M(e.target.value)}
               >
@@ -99,8 +166,8 @@ export function LecturerNear({ id, api, refresh, members }) {
             <label>
               Duration
               <select
-                disabled={status.active}
-                value={seconds}
+                disabled={status.active || mode === "hybrid"}
+                value={mode === "hybrid" ? 300 : seconds}
                 onChange={(e) => S(+e.target.value)}
               >
                 {[30, 60, 120, 300].map((n) => (
@@ -111,7 +178,7 @@ export function LecturerNear({ id, api, refresh, members }) {
               </select>
             </label>
             <label>
-              Minimum signal
+              Minimum Bluetooth signal
               <select
                 disabled={status.active}
                 value={threshold}
@@ -119,19 +186,32 @@ export function LecturerNear({ id, api, refresh, members }) {
               >
                 {[-60, -70, -80, -85, -90].map((n, i) => (
                   <option key={n} value={n}>
-                    {["Near", "Medium", "Far", "Large classroom", "Extended"][i]} · {n} dBm
+                    {
+                      ["Near", "Medium", "Far", "Large classroom", "Extended"][
+                        i
+                      ]
+                    }{" "}
+                    · {n} dBm
                   </option>
                 ))}
               </select>
             </label>
           </div>
           <p>
-            {mode === "face" && "Use a college ID and a matching selfie. No phone approval or OTP required. "}
-            {mode === "auto" && "Approved phones check in without a tap or selfie while the student keeps listening. "}
-            {threshold < -80 && <strong>Weaker signals from adjacent rooms may qualify. Check the back row and hallway before taking attendance. </strong>}
+            {mode === "face" &&
+              "Use a college ID and a matching selfie. No phone approval or OTP required. "}
+            {mode === "auto" &&
+              "Approved phones check in without a tap or selfie while the student keeps listening. "}
+            {threshold < -80 && (
+              <strong>
+                Weaker signals from adjacent rooms may qualify. Check the back
+                row and hallway before taking attendance.{" "}
+              </strong>
+            )}
             Keep this screen open. Bluetooth crosses walls. After at least one
             new check-in, stopping or timing out marks remaining unverified
-            students absent for review.
+            students absent for review. Pending hybrid requests remain
+            unverified.
           </p>
           {status.active ? (
             <>
@@ -139,11 +219,35 @@ export function LecturerNear({ id, api, refresh, members }) {
                 {modes[status.mode]} · {status.seconds}s left · {status.hits}{" "}
                 new check-ins
               </strong>
-              <button onClick={() => action("stop")}>Stop and review</button>
+              {status.hybrid && (
+                <LiveRoom
+                  room={status.hybrid}
+                  seconds={status.seconds}
+                  busy={starting}
+                  action={action}
+                />
+              )}
+              <button
+                disabled={starting}
+                onClick={() => {
+                  if (
+                    !status.hybrid?.counts.pending ||
+                    confirm(
+                      "Stop now? Pending requests will need manual attendance.",
+                    )
+                  )
+                    action("stop");
+                }}
+              >
+                Stop and review
+              </button>
             </>
           ) : (
             <div className="actions">
-              <button disabled={!window.Nearby} onClick={() => action("start")}>
+              <button
+                disabled={starting || (!window.Nearby && mode !== "hybrid")}
+                onClick={() => action("start")}
+              >
                 Start attendance
               </button>
               <button className="plain" onClick={() => O(false)}>
@@ -221,7 +325,10 @@ export function StudentNear({ api }) {
   }
   async function submit(blob) {
     const form = new FormData();
-    form.append("evidence", JSON.stringify(evidence(blob ? selfieId.current : "")));
+    form.append(
+      "evidence",
+      JSON.stringify(evidence(blob ? selfieId.current : "")),
+    );
     if (blob) form.append("file", blob, "selfie.jpg");
     const result = await api("checkin", form);
     stop();
@@ -301,6 +408,7 @@ export function StudentNear({ api }) {
     <main className="join">
       <section>
         <h2>Student check-in</h2>
+        {!active && <EnterLink />}
         <p>
           Start listening only while in class. In automatic mode your approved
           phone will check in while this screen is open. Stop listening to opt
@@ -344,7 +452,9 @@ export function StudentNear({ api }) {
               disabled={!/^[A-Z0-9]{10}$/.test(code)}
               onClick={() => probe(true)}
             >
-              {info.mode === "face" ? "Continue to selfie" : "Request phone approval"}
+              {info.mode === "face"
+                ? "Continue to selfie"
+                : "Request phone approval"}
             </button>
           </>
         )}

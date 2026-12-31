@@ -9,10 +9,14 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from .models import PairedPhone, Student, Lesson, User
 from collections import deque
+from typing import Literal
+from . import hybrid
 
 
 class Start(BaseModel):
     mode: str = "face"
+    policy: Literal["smart", "manual", "automatic"] = "smart"
+    origin: hybrid.Fix | None = None
     seconds: int = 300
     threshold: int = -70
 
@@ -87,6 +91,8 @@ def install(a):
         if not l.final:
             for student in a.roster(s, l):
                 k = str(student.id)
+                if job.get("entries", {}).get(k, {}).get("state") == "pending":
+                    continue
                 if (student.info or {}).get("status") != "Inactive" and marks.get(
                     k, {}
                 ).get("status", "Unverified") == "Unverified":
@@ -137,13 +143,18 @@ def install(a):
             r = a.latest(s, l)
             a.writable(l, r)
             a.check(
-                p.mode in ("tap", "face", "auto")
+                p.mode in ("tap", "face", "auto", "hybrid")
                 and p.seconds in (30, 60, 120, 300)
                 and p.threshold in (-60, -70, -80, -85, -90),
                 "Invalid settings",
             )
             a.check(id not in sessions, "A session is already running")
+            if p.mode == "hybrid":
+                a.check(p.seconds == 300 and p.origin and hybrid.fresh(p.origin)
+                        and a.isopen(l), "Open the class and get a fresh lecturer location.")
             job = dict(
+                origin=p.origin, policy=p.policy, entries={},
+                token=secrets.token_urlsafe(32) if p.mode == "hybrid" else None,
                 owner=u.id,
                 teacher=l.teacher,
                 request=r.id if r else None,
@@ -185,6 +196,10 @@ def install(a):
                     seconds=max(0, round(job["end"] - time.monotonic())),
                     hits=len(job["hits"]),
                 )
+                if job["mode"] == "hybrid":
+                    out["hybrid"] = hybrid.summary(a, s, l, job, a.working(l, a.latest(s, l)))
+                    if u.id == job["owner"]:
+                        out["hybrid"]["token"] = job["token"]
                 if u.id == job["owner"]:
                     out["beacon"] = rotate(job)
             return out
@@ -269,6 +284,7 @@ def install(a):
         limit("near-ip", request.client.host, 3000)
         with lock:
             l, r, job = verify(p, s, "near")
+            a.check(job["mode"] != "hybrid", "Open the lecturer link or scan the QR code.")
             phone = s.scalar(select(PairedPhone).where(PairedPhone.public_key == p.key))
             if job["mode"] == "face":
                 if not p.code:
@@ -309,6 +325,7 @@ def install(a):
             raise HTTPException(400, "Invalid evidence")
         with lock:
             l, r, job = verify(p, s, "checkin")
+            a.check(job["mode"] != "hybrid", "Use the classroom link and selfie.")
             if job["mode"] == "face":
                 st = selfie_student(s, l, p.code)
             else:
@@ -347,3 +364,5 @@ def install(a):
             a.commit(s, u, f"Proximity check-in {l.id} student {st.id}")
             job["hits"].add(k)
             return {"state": "Present"}
+
+    hybrid.install(a, sessions, validate, save, limit, verify, Evidence, selfie_student, fingerprint)

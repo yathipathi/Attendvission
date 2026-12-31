@@ -1,4 +1,5 @@
 import CardAttendance from "./CardAttendance";
+import { HybridStudent } from "./Hybrid";
 import { LecturerNear, StudentNear } from "./Nearby";
 import { Verify, Join, Registration } from "./Registration";
 import { Log, Devices, Charts, Calendar } from "./Tools";
@@ -1569,7 +1570,9 @@ function App() {
 }
 window.addEventListener("hashchange", () => location.reload());
 createRoot(document.getElementById("root")).render(
-  location.hash === "#nearby" ? (
+  location.hash.startsWith("#attend=") ? (
+    <HybridStudent api={api} token={location.hash.slice(8)} />
+  ) : location.hash === "#nearby" ? (
     <StudentNear api={api} />
   ) : location.hash.startsWith("#verify=") ? (
     <Verify api={api} />

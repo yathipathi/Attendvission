@@ -79,6 +79,12 @@ public class Main extends Activity {
   declined=true;waiting=false;pendingRadio=null;
   emit(message);
  }
+ GeolocationPermissions.Callback geoCallback;
+ String geoOrigin;
+ void finishGeo(boolean allowed){
+  if(geoCallback!=null)geoCallback.invoke(geoOrigin,allowed && web!=null && trusted(web.getUrl()),false);
+  geoCallback=null;
+ }
  PermissionRequest pendingCamera;
  static final int CAMERA_REQUEST=102;
  void cancelPermission(){
@@ -90,6 +96,7 @@ public class Main extends Activity {
  }
  public void onRequestPermissionsResult(int request,String[] names,int[] grants){
   super.onRequestPermissionsResult(request,names,grants);
+  if(request==118){finishGeo(checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)==0);return;}
   showStatus();
   if(request==SETUP||request==RADIO_PERMISSION){
    waiting=false;
@@ -139,13 +146,13 @@ public class Main extends Activity {
   button(box,"Student check-in",v->open("/#nearby"));
   button(box,"Lecturer and admin sign-in",v->open("/"));
   label(box,"",10);
-  label(box,"Registration or face verification",18).setTypeface(null,1);
+  label(box,"Attendance, registration or face verification",18).setTypeface(null,1);
   EditText link=new EditText(this);link.setHint("Paste your private link");link.setSingleLine();
   link.setSaveEnabled(false);link.setInputType(0x81);box.addView(link);
   button(box,"Open private link",v->{
    String url=link.getText().toString().trim();
-   if(!trusted(url)||!url.substring(origin.length()).matches("/#(verify|join)=[A-Za-z0-9_-]{43}")){
-    link.setError("Use a complete AttendVision registration or verification link.");return;
+   if(!trusted(url)||!url.substring(origin.length()).matches("/#(attend|verify|join)=[A-Za-z0-9_-]{43}")){
+    link.setError("Use a complete AttendVision attendance, registration or verification link.");return;
    }
    open(url.substring(origin.length()));
   });
@@ -191,7 +198,15 @@ public class Main extends Activity {
     return new WebResourceResponse("text/plain","UTF-8",null);
    }
   });
+  settings.setGeolocationEnabled(true);
   web.setWebChromeClient(new WebChromeClient(){
+   public void onGeolocationPermissionsShowPrompt(String site,GeolocationPermissions.Callback cb){
+    if(!trusted(site)||!trusted(web.getUrl())){cb.invoke(site,false,false);return;}
+    finishGeo(false);geoOrigin=site;geoCallback=cb;
+    if(checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)==0)finishGeo(true);
+    else requestPermissions(new String[]{android.Manifest.permission.ACCESS_COARSE_LOCATION,android.Manifest.permission.ACCESS_FINE_LOCATION},118);
+   }
+   public void onGeolocationPermissionsHidePrompt(){finishGeo(false);}
    public boolean onShowFileChooser(WebView v,ValueCallback<Uri[]> cb,FileChooserParams params){
     if(!trusted(v.getUrl()))return false;
     if(picker!=null)picker.onReceiveValue(null);
@@ -301,6 +316,13 @@ public class Main extends Activity {
   @JavascriptInterface public String evidence(String code){
    String b=lastBeacon;int db=strength;
    if(!foreground||b.isEmpty()||SystemClock.elapsedRealtime()-lastSeen>3000||!code.matches("[A-Z0-9]{0,10}"))return "";
+   return signed(b+":"+db+":"+code,b,db,code);
+  }
+  @JavascriptInterface public String signHybrid(String message){
+   if(!foreground||message==null||!message.matches("[A-Za-z0-9_-]{43}:[A-Z0-9]{10}:[a-f0-9]{64}"))return "";
+   return signed(message,null,0,null);
+  }
+  private synchronized String signed(String message,String b,int db,String code){
    try{
     KeyStore ks=KeyStore.getInstance("AndroidKeyStore");ks.load(null);
     if(!ks.containsAlias(alias)){
@@ -308,7 +330,7 @@ public class Main extends Activity {
      gen.initialize(new KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_SIGN).setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1")).setDigests(KeyProperties.DIGEST_SHA256).build());gen.generateKeyPair();
     }
     Signature s=Signature.getInstance("SHA256withECDSA");
-    s.initSign((PrivateKey)ks.getKey(alias,null));s.update((b+":"+db+":"+code).getBytes("UTF-8"));
+    s.initSign((PrivateKey)ks.getKey(alias,null));s.update(message.getBytes("UTF-8"));
     return new JSONObject().put("beacon",b).put("code",code).put("rssi",db).put("key",Base64.encodeToString(ks.getCertificate(alias).getPublicKey().getEncoded(),2)).put("signature",Base64.encodeToString(s.sign(),2)).toString();
    }catch(Exception e){return "";}
   }
