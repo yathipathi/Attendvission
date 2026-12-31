@@ -11,7 +11,7 @@ with tempfile.TemporaryDirectory() as folder:
     import app as a
     a.isopen = lambda l: not l.final
     pw = secrets.token_urlsafe(16)
-    code = sys.argv[2] if len(sys.argv)>2 else "0123456789"
+    code = sys.argv[2] if len(sys.argv)>2 else "23281A0507"
     def barcode(text):
         f = io.BytesIO()
         Image.fromarray(a.np.asarray(z.write_barcode(z.BarcodeFormat.Code128,text,600,180))).save(f,"PNG")
@@ -33,6 +33,17 @@ with tempfile.TemporaryDirectory() as folder:
     assert scan(b"invalid").status_code==400
     resp=scan()
     assert resp.json().get("state")=="Present",resp.text
+    for fmt in (z.BarcodeFormat.Code128, z.BarcodeFormat.Code39, z.BarcodeFormat.Code93, z.BarcodeFormat.ITF):
+        value = "1234567890" if fmt == z.BarcodeFormat.ITF else code
+        img = Image.fromarray(a.np.asarray(z.write_barcode(fmt,value,800,180)))
+        for angle in (0,90):
+            sample = io.BytesIO()
+            img.rotate(angle,expand=True).save(sample,"JPEG",quality=93)
+            from backend.barcode import read_card
+            from types import SimpleNamespace
+            assert read_card(SimpleNamespace(file=sample,size=sample.tell())) == value, (fmt,angle)
+            if value == code:
+                assert scan(sample.getvalue()).json()["state"] == "Already present"
     assert scan().json()["state"]=="Already present"
     with a.Session(a.engine) as s:
         assert s.get(a.Lesson,1).marks["1"]["method"]=="ID barcode"

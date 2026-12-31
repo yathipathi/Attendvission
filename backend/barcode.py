@@ -4,6 +4,14 @@ import zxingcpp
 from fastapi import HTTPException
 
 
+FMT = zxingcpp.BarcodeFormat
+CARD_FORMATS = FMT.Code128 | FMT.Code39 | FMT.Code93 | FMT.ITF
+
+
+def decode(image):
+    return zxingcpp.read_barcodes(image, formats=CARD_FORMATS, try_rotate=True)
+
+
 def read_card(file):
     if not file.size or file.size > 10_000_000:
         raise HTTPException(400, "Use a card image under 10 MB.")
@@ -14,14 +22,16 @@ def read_card(file):
             gray = ImageOps.exif_transpose(image).convert("L")
     except (OSError, ValueError, Image.DecompressionBombError):
         raise HTTPException(400, "Choose a readable card image.")
-    hits = zxingcpp.read_barcodes(gray, formats=zxingcpp.BarcodeFormat.Code128)
+    hits = decode(gray)
     if not hits:
         # Small printed bars can merge in a full-frame phone photo.
-        scale = min(3, int((9_000_000 / (gray.width * gray.height)) ** 0.5))
+        gray.thumbnail((2200, 2200))
+        gray = ImageOps.autocontrast(gray)
+        scale = min(3, int((5_000_000 / (gray.width * gray.height)) ** 0.5))
         if scale >= 1:
             enlarged = gray.resize((gray.width * scale, gray.height * scale))
             sharp = enlarged.filter(ImageFilter.UnsharpMask(scale, 200, 1))
-            hits = zxingcpp.read_barcodes(sharp, formats=zxingcpp.BarcodeFormat.Code128)
+            hits = decode(sharp)
     if not hits:
         return None
     if len(hits) != 1:
