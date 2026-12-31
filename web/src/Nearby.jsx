@@ -117,9 +117,9 @@ export function LecturerNear({ id, api, refresh, members }) {
                 value={threshold}
                 onChange={(e) => T(+e.target.value)}
               >
-                {[-60, -70, -80].map((n, i) => (
+                {[-60, -70, -80, -85, -90].map((n, i) => (
                   <option key={n} value={n}>
-                    {["Near", "Medium", "Far"][i]} · {n} dBm
+                    {["Near", "Medium", "Far", "Large classroom", "Extended"][i]} · {n} dBm
                   </option>
                 ))}
               </select>
@@ -128,6 +128,7 @@ export function LecturerNear({ id, api, refresh, members }) {
           <p>
             {mode === "face" && "Use a college ID and a matching selfie. No phone approval or OTP required. "}
             {mode === "auto" && "Approved phones check in without a tap or selfie while the student keeps listening. "}
+            {threshold < -80 && <strong>Weaker signals from adjacent rooms may qualify. Check the back row and hallway before taking attendance. </strong>}
             Keep this screen open. Bluetooth crosses walls. After at least one
             new check-in, stopping or timing out marks remaining unverified
             students absent for review.
@@ -199,10 +200,12 @@ export function StudentNear({ api }) {
     [camera, V] = useState(false);
   const video = useRef(),
     busy = useRef(false),
+    waitingForInput = useRef(false),
     selfieId = useRef(""),
     listening = useRef(false),
     last = useRef(0);
   function stop() {
+    waitingForInput.current = false;
     selfieId.current = "";
     listening.current = false;
     window.Nearby?.stop();
@@ -226,6 +229,7 @@ export function StudentNear({ api }) {
   }
   async function probe(pair = false) {
     if (
+      (!pair && waitingForInput.current) ||
       selfieId.current ||
       !listening.current ||
       busy.current ||
@@ -237,6 +241,7 @@ export function StudentNear({ api }) {
     try {
       const d = await api("nearby", evidence(pair ? code : ""));
       if (!listening.current) return;
+      waitingForInput.current = d.state === "pair";
       if (d.mode === "face" && d.state === "ready") selfieId.current = code;
       I(d);
       E("");

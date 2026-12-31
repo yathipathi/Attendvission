@@ -82,9 +82,10 @@ with tempfile.TemporaryDirectory() as folder:
 
     for i, mode in enumerate(("face", "auto", "tap"), 1):
         prefix = f"/api/near/{i}/"
-        threshold = (-60, -70, -80)[i-1]
+        threshold = int(os.environ.get("TEST_BLE_THRESHOLD") or (-60, -70, -80)[i-1])
         options = {"mode": mode, "threshold": threshold}
         assert c.post(prefix+"start", json=options | {"seconds":301}).status_code == 400
+        assert c.post(prefix+"start", json=options | {"threshold":-95}).status_code == 400
         if i != 1:
             options["seconds"] = 300
         beacon = c.post(prefix + "start", json=options).json()["beacon"]
@@ -124,4 +125,34 @@ with tempfile.TemporaryDirectory() as folder:
             and lesson["marks"]["2"]["status"] == "Absent"
         )
         print("PASS", mode)
+    # 100 distinct approved devices behind the same campus NAT.
+    from backend.models import PairedPhone
+    from concurrent.futures import ThreadPoolExecutor
+    with a.Session(a.engine) as s:
+        hall = a.Lesson(day="2026-12-27", teacher=1, group="Hall", subject="Hall", start="09:00", end="10:00")
+        s.add(hall)
+        keys = [ec.generate_private_key(ec.SECP256R1()) for _ in range(100)]
+        for i, key in enumerate(keys):
+            roll = f"H{i:09d}"
+            st = a.Student(name=roll, group="Hall", roll=roll, college_id=roll)
+            s.add(st)
+            s.flush()
+            s.add(PairedPhone(student=st.id, public_key=evidence()["key"], code=roll, approved=True))
+        s.commit()
+        hid = hall.id
+    prefix = f"/api/near/{hid}/"
+    beacon = c.post(prefix+"start", json={"mode":"auto","threshold":-90}).json()["beacon"]
+    proofs = []
+    for key in keys:
+        proofs.append(evidence(db=-89))
+    def attend(proof):
+        client = guest
+        assert client.post("/api/nearby",json=proof).json()["state"] == "ready"
+        result = client.post("/api/checkin",data={"evidence":json.dumps(proof)})
+        assert result.json().get("state") == "Present", result.text
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        list(pool.map(attend,proofs))
+    assert c.get(prefix+"status").json()["hits"] == 100
+    assert c.post(prefix+"stop").is_success
+    print("PASS 100 approved devices on one IP")
     a.engine.dispose()

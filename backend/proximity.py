@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from .models import PairedPhone, Student, Lesson, User
-from .maintenance import throttle
+from collections import deque
 
 
 class Start(BaseModel):
@@ -21,7 +21,7 @@ class Evidence(BaseModel):
     key: str = Field(max_length=256)
     signature: str = Field(max_length=160)
     beacon: str = Field(max_length=40)
-    rssi: int = Field(ge=-120, le=0)
+    rssi: int = Field(ge=-120, le=-1)
     code: str = Field(default="", max_length=10)
 
 
@@ -33,6 +33,27 @@ def install(a):
     app = a.app
     sessions = {}
     lock = a.lock
+
+    # Campus NAT can put a whole lecture hall behind one address.
+    buckets = {}
+    guard = threading.Lock()
+
+    def limit(scope, identity, count):
+        with guard:
+            now = time.monotonic()
+            if len(buckets) >= 1024:
+                for k in list(buckets):
+                    if buckets[k][-1] <= now - 60:
+                        del buckets[k]
+            key = (scope, identity)
+            if key not in buckets and len(buckets) >= 4096:
+                raise HTTPException(429, "Bluetooth attendance busy. Retry shortly.")
+            q = buckets.setdefault(key, deque())
+            while q and q[0] <= now - 60:
+                q.popleft()
+            if len(q) >= count:
+                raise HTTPException(429, "Too many Bluetooth requests. Retry shortly.")
+            q.append(now)
 
     def validate(s, l, job):
         r = a.latest(s, l)
@@ -118,7 +139,7 @@ def install(a):
             a.check(
                 p.mode in ("tap", "face", "auto")
                 and p.seconds in (30, 60, 120, 300)
-                and p.threshold in (-60, -70, -80),
+                and p.threshold in (-60, -70, -80, -85, -90),
                 "Invalid settings",
             )
             a.check(id not in sessions, "A session is already running")
@@ -200,7 +221,7 @@ def install(a):
                 raise HTTPException(400, "Unknown action")
             a.commit(s, u, f"Device {action} student {sid}")
 
-    def verify(p, s):
+    def verify(p, s, scope):
         try:
             key = serialization.load_der_public_key(
                 base64.b64decode(p.key, validate=True)
@@ -227,6 +248,7 @@ def install(a):
                     or (p.beacon == job["previous"] and age < 3)
                 )
             ):
+                limit(scope, p.key, 30)
                 a.check(
                     p.rssi >= job["threshold"],
                     "Weak signal. Move closer to the lecturer.",
@@ -244,9 +266,9 @@ def install(a):
 
     @app.post("/api/nearby")
     def nearby(p: Evidence, request: Request, s=Depends(a.db)):
-        throttle("near" + request.client.host)
+        limit("near-ip", request.client.host, 3000)
         with lock:
-            l, r, job = verify(p, s)
+            l, r, job = verify(p, s, "near")
             phone = s.scalar(select(PairedPhone).where(PairedPhone.public_key == p.key))
             if job["mode"] == "face":
                 if not p.code:
@@ -280,13 +302,13 @@ def install(a):
         file: UploadFile | None = None,
         s=Depends(a.db),
     ):
-        throttle("checkin" + request.client.host)
+        limit("checkin-ip", request.client.host, 400)
         try:
             p = Evidence.model_validate_json(evidence)
         except ValueError:
             raise HTTPException(400, "Invalid evidence")
         with lock:
-            l, r, job = verify(p, s)
+            l, r, job = verify(p, s, "checkin")
             if job["mode"] == "face":
                 st = selfie_student(s, l, p.code)
             else:

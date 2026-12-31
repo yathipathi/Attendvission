@@ -274,7 +274,7 @@ public class Main extends Activity {
       if(listener!=this||r.getScanRecord()==null||r.getScanRecord().getServiceUuids()==null)return;
       for(ParcelUuid u:r.getScanRecord().getServiceUuids()){
        String id=u.toString().replace("-","");
-       if(id.startsWith(PREFIX)){
+       if(id.startsWith(PREFIX) && r.getRssi() < 0 && r.getRssi() >= -120){
         strength=r.getRssi();lastSeen=SystemClock.elapsedRealtime();lastBeacon=id;
         emit("signal");return;
        }
@@ -291,7 +291,7 @@ public class Main extends Activity {
       public void onStartFailure(int code){emit("Broadcast failed. Check BLE advertising support.");}
       public void onStartSuccess(AdvertiseSettings s){emit("Broadcasting");}
     };
-    broadcaster.startAdvertising(new AdvertiseSettings.Builder().setConnectable(false).setTimeout(13000).setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY).build(),new AdvertiseData.Builder().addServiceUuid(id).build(),adv);
+    broadcaster.startAdvertising(new AdvertiseSettings.Builder().setConnectable(false).setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH).setTimeout(13000).setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY).build(),new AdvertiseData.Builder().addServiceUuid(id).build(),adv);
    }
   }catch(Exception e){clear();emit("Bluetooth unavailable. Enable Bluetooth and Nearby Devices permission.");}
  }
